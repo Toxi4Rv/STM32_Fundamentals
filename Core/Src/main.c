@@ -23,6 +23,7 @@
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -33,6 +34,8 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define DS3231_ADDRESS 0xD0
+#define BMP180_ADDRESS 0xEE
+#define BMP180_SEA_LEVEL_PRESSURE 101325.0f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -74,6 +77,15 @@ uint8_t year;
 time;
 
 char buffer[15];
+
+uint8_t chip_id = 0; // BMP180 chip id received
+
+int16_t AC1, AC2, AC3; // calibration variables
+uint16_t AC4, AC5, AC6; // calibration variables
+int16_t B1, B2, MB, MC, MD; // calibration variables
+
+
+int32_t B5; // intermediate value for temperature/ atmospheric pressure calibration
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -98,6 +110,13 @@ void set_time(uint8_t sec, uint8_t min, uint8_t hour, uint8_t dow, uint8_t dom, 
 void get_time(void);
 float get_temp(void);
 void force_temp_conv(void);
+void BMP180_get_calibration(void);
+uint16_t BMP180_get_UT(void);
+float BMP180_get_temperature(void);
+uint32_t BMP180_get_UP(uint8_t oss);
+int32_t BMP180_get_pressure(uint8_t oss);
+float BMP180_get_altitude(int32_t pressure);
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -143,7 +162,15 @@ int main(void)
 //  HAL_ADC_Start_DMA(&hadc1, (uint32_t*)ADC_VAL, 4);
   lcd_init();
 
-  set_time(0, 37, 11, 2, 10, 11, 26);
+  if (HAL_I2C_Mem_Read(&hi2c1, BMP180_ADDRESS, 0xD0, 1, &chip_id, 1, 1000) != HAL_OK || chip_id != 0x55)
+  {
+	  Error_Handler();
+  } //read chip id
+
+  BMP180_get_calibration();
+
+  char lcd_buffer[17];
+
 
   /* USER CODE END 2 */
 
@@ -151,22 +178,29 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while(1)
   {
-	  get_time();
-	  snprintf(buffer, sizeof(buffer), "%02d:%02d:%02d", time.hours, time.minutes, time.seconds);
-	  lcd_put_cur(0, 0);
-	  lcd_send_string(buffer);
-
-	  lcd_put_cur(1, 0);
-	  snprintf(buffer, sizeof(buffer), "%02d-%02d-20%02d", time.dayofmonth, time.month, time.year);
-	  lcd_send_string(buffer);
-
-	  lcd_put_cur(0, 10);
-	  force_temp_conv();
-	  float temp = get_temp();
-	  snprintf(buffer, sizeof(buffer), "%-6.2f", temp);
-	  lcd_send_string(buffer);
-
+	  float temperature = BMP180_get_temperature();
+	  int32_t pressure = BMP180_get_pressure(2);
+	  float altitude = BMP180_get_altitude(pressure);
 	  HAL_Delay(500);
+
+	  lcd_write_byte(0x01, 0);
+	  HAL_Delay(2);
+	  lcd_put_cur(0, 0);
+	  snprintf(lcd_buffer, sizeof(lcd_buffer), "T: %.1f C", temperature);
+	  lcd_send_string(lcd_buffer);
+	  lcd_put_cur(1, 0);
+	  snprintf(lcd_buffer, sizeof(lcd_buffer), "P: %d Pa", (int)pressure);
+	  lcd_send_string(lcd_buffer);
+	  HAL_Delay(2000);
+
+	  lcd_write_byte(0x01, 0);
+	  HAL_Delay(2);
+	  lcd_put_cur(0, 0);
+	  lcd_send_string("Altitude:");
+	  lcd_put_cur(1, 0);
+	  snprintf(lcd_buffer, sizeof(lcd_buffer), "%.1f m", altitude);
+	  lcd_send_string(lcd_buffer);
+	  HAL_Delay(2000);
 
     /* USER CODE END WHILE */
 
@@ -592,6 +626,141 @@ void force_temp_conv(void)
 		}
 
 	}
+}
+
+void BMP180_get_calibration()
+{
+	uint8_t buffer[22];
+	if (HAL_I2C_Mem_Read(&hi2c1, BMP180_ADDRESS, 0xAA, 1, buffer, 22, 1000) != HAL_OK)
+	{
+		Error_Handler();
+	}
+
+	for (uint8_t i = 0; i < 22; i +=2)
+	{
+		uint16_t word = (buffer[i] << 8) | buffer[i + 1];
+
+		if (word == 0x0000 || word == 0xFFFF)
+		{
+			Error_Handler();
+		}
+	}
+
+	AC1 = (buffer[0] << 8) | buffer[1];
+	AC2 = (buffer[2] << 8) | buffer[3];
+	AC3 = (buffer[4] << 8) | buffer[5];
+
+	AC4 = (buffer[6] << 8) | buffer[7];
+	AC5 = (buffer[8] << 8) | buffer[9];
+	AC6 = (buffer[10] << 8) | buffer[11];
+
+	B1 = (buffer[12] << 8) | buffer[13];
+	B2 = (buffer[14] << 8) | buffer[15];
+	MB = (buffer[16] << 8) | buffer[17];
+	MC = (buffer[18] << 8) | buffer[19];
+	MD = (buffer[20] << 8) | buffer[21];
+}
+
+uint16_t BMP180_get_UT()
+{
+	uint8_t command = 0x2E;
+	uint8_t buffer[2];
+
+	if (HAL_I2C_Mem_Write(&hi2c1, BMP180_ADDRESS, 0xF4, 1, &command, 1, 1000) != HAL_OK)
+	{
+		Error_Handler();
+	}
+
+	HAL_Delay(5);
+
+	if (HAL_I2C_Mem_Read(&hi2c1, BMP180_ADDRESS, 0xF6, 1, buffer, 2, 1000) != HAL_OK)
+	{
+		Error_Handler();
+	}
+
+	return ((uint16_t)buffer[0] << 8) | buffer[1];
+}
+
+float BMP180_get_temperature(void)
+{
+	uint16_t UT = BMP180_get_UT();
+
+	int32_t X1 = (int64_t)(UT - AC6) * AC5 / 32768;
+	int32_t X2 = MC * 2048 / (X1 + MD);
+	B5 = X1 + X2;
+	int32_t T = (B5 + 8) / 16;
+	return T / 10.0f;
+}
+
+uint32_t BMP180_get_UP(uint8_t oss)
+{
+	if (oss > 3)
+	{
+		Error_Handler();
+	}
+
+	uint8_t command = 0x34 + (oss << 6);
+	uint8_t buffer[3];
+	if (HAL_I2C_Mem_Write(&hi2c1, BMP180_ADDRESS, 0xF4, 1, &command, 1, 1000) != HAL_OK)
+	{
+		Error_Handler();
+	}
+
+	switch (oss)
+	{
+		case 0: HAL_Delay(5); break;
+		case 1: HAL_Delay(8); break;
+		case 2: HAL_Delay(14); break;
+		case 3: HAL_Delay(26); break;
+	}
+
+	if (HAL_I2C_Mem_Read(&hi2c1, BMP180_ADDRESS, 0xF6, 1, buffer, 3, 1000) != HAL_OK)
+	{
+		Error_Handler();
+	}
+
+	return (((uint32_t)buffer[0] << 16) | ((uint32_t)buffer[1] << 8) | buffer[2]) >> (8 - oss);
+}
+
+int32_t BMP180_get_pressure(uint8_t oss)
+{
+	uint32_t UP = BMP180_get_UP(oss);
+	int32_t B6 = B5 - 4000;
+	int32_t X1 = (B2 * ((int64_t)B6 * B6 / 4096)) / 2048;
+	int32_t X2 = (int64_t)AC2 * B6 / 2048;
+	int32_t X3 = X1 + X2;
+	int32_t B3 = (((int64_t)AC1 * 4 + X3) * (1 << oss) + 2) / 4;
+	X1 = (int64_t)AC3 * B6 / 8192;
+	X2 = B1 * ((int64_t)B6 * B6 / 4096) / 65536;
+	X3 = (X1 + X2 + 2) / 4;
+	uint32_t B4 = AC4 * (uint64_t)((int64_t)X3 + 32768) / 32768;
+	uint32_t B7 = ((int64_t)UP - B3) * (50000 >> oss);
+
+	int32_t p;
+
+	if (B7 < 0x80000000U)
+	{
+		p = (B7 * 2U) / B4;
+	}
+	else
+	{
+		p = (B7 / B4) * 2U;
+	}
+
+	X1 = (p / 256) * (p / 256);
+	X1 = ((int64_t)X1 * 3038) / 65536;
+	X2 = (-7357 * (int64_t)p) / 65536;
+
+	p = p +((int64_t)X1 + X2 + 3791) / 16;
+
+	return p;
+}
+
+float BMP180_get_altitude(int32_t pressure)
+{
+	float ratio = pressure / BMP180_SEA_LEVEL_PRESSURE;
+	float altitude = 44330 * (1 - powf(ratio, 0.19029496f));
+	return altitude;
 }
 /* USER CODE END 4 */
 

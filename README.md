@@ -98,7 +98,7 @@ Selected earlier exercises were adapted to the **STM32F103C8T6 (Blue Pill)** and
 - Physical LCD1602/PCF8574 hardware testing is pending.
 
 
-### DS3231 RTC
+### I2C / DS3231 RTC
 
 - Integrated the DS3231 real-time clock module using I2C1.
 - Implemented date and time configuration and reading using:
@@ -111,6 +111,22 @@ Selected earlier exercises were adapted to the **STM32F103C8T6 (Blue Pill)** and
 - Displayed time, date, and temperature on LCD1602 using `snprintf()`.
 - DS3231 RTC implementation is complete at the source-code level.
 - Physical DS3231 hardware testing is pending.
+
+
+### I2C / BMP180 Barometric Pressure Sensor
+
+- Integrated the BMP180 sensor using I2C1 and STM32 HAL.
+- Implemented sensor identification using the chip ID register (`0xD0`, expected value `0x55`).
+- Implemented reading and decoding of 11 factory calibration coefficients.
+- Implemented uncompensated temperature (`UT`) and pressure (`UP`) measurements.
+- Supported all four oversampling settings (`OSS = 0–3`) with the corresponding conversion delays.
+- Implemented temperature and pressure compensation using Bosch calibration formulas.
+- Calculated altitude from atmospheric pressure using a standard sea-level pressure reference of 101325 Pa.
+- Added I2C transaction status checks, calibration coefficient validation, and oversampling parameter validation.
+- Displayed temperature (°C), pressure (Pa), and calculated altitude (m) on LCD1602 using `snprintf()`.
+- BMP180 implementation is complete at the source-code level.
+- Physical BMP180 hardware testing is pending.
+
 
 
 ## Project Targets
@@ -223,7 +239,14 @@ This repository will grow as the STM32 beginner course progresses.
   - [x] Temperature reading and signed value decoding
   - [x] Forced temperature conversion
   - [x] LCD1602 date, time, and temperature output
-- [ ] BMP180
+- [x] BMP180
+  - [x] Sensor identification and calibration data reading
+  - [x] Uncompensated temperature and pressure measurements
+  - [x] Temperature and pressure compensation
+  - [x] Oversampling settings and conversion delays
+  - [x] Altitude calculation
+  - [x] I2C error handling and calibration validation
+  - [x] LCD1602 temperature, pressure, and altitude output
 - [ ] BME280
 - [ ] ST7735 TFT
 - [ ] SD Card using SPI

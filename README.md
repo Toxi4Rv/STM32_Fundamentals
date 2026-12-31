@@ -127,7 +127,21 @@ Selected earlier exercises were adapted to the **STM32F103C8T6 (Blue Pill)** and
 - BMP180 implementation is complete at the source-code level.
 - Physical BMP180 hardware testing is pending.
 
+### I2C / BME280 Environmental Sensor
 
+- Integrated the BME280 sensor using I2C1 and STM32 HAL.
+- Implemented sensor identification using the chip ID register (`0xD0`, expected value `0x60`).
+- Implemented soft reset and NVM calibration data readiness checking.
+- Implemented reading and decoding of 18 factory calibration coefficients, including signed 12-bit humidity coefficients.
+- Configured oversampling, standby time, IIR filtering, and Normal measurement mode.
+- Implemented burst reading of raw temperature, pressure, and humidity data in a single I2C transaction.
+- Implemented temperature, pressure, and humidity compensation using Bosch calibration formulas.
+- Used 64-bit intermediate arithmetic and fixed-point formats (Q24.8 and Q22.10).
+- Added I2C transaction status checks and configuration parameter validation.
+- Combined data acquisition and compensation into a single measurement function using pointer-based output parameters.
+- Displayed temperature (°C), pressure (Pa), and relative humidity (%RH) on LCD1602 using alternating screens and `snprintf()`.
+- BME280 implementation is complete at the source-code level.
+- Physical BME280 hardware testing is pending.
 
 ## Project Targets
 
@@ -247,7 +261,16 @@ This repository will grow as the STM32 beginner course progresses.
   - [x] Altitude calculation
   - [x] I2C error handling and calibration validation
   - [x] LCD1602 temperature, pressure, and altitude output
-- [ ] BME280
+- [x] BME280
+  - [x] Sensor identification and soft reset
+  - [x] Factory calibration data reading and decoding
+  - [x] Oversampling, standby time, IIR filtering, and measurement mode configuration
+  - [x] Burst reading of raw sensor data
+  - [x] Temperature, pressure, and humidity compensation
+  - [x] Fixed-point arithmetic and signed coefficient decoding
+  - [x] I2C error handling and configuration validation
+  - [x] Combined measurement function with pointer-based output parameters
+  - [x] LCD1602 temperature, pressure, and humidity output
 - [ ] ST7735 TFT
 - [ ] SD Card using SPI
 - [ ] PWM with and without DMA

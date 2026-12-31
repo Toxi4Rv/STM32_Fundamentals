@@ -36,6 +36,38 @@
 #define DS3231_ADDRESS 0xD0
 #define BMP180_ADDRESS 0xEE
 #define BMP180_SEA_LEVEL_PRESSURE 101325.0f
+#define BME280_ADDRESS (0x76 << 1)
+#define BME280_ID_REGISTER 0xD0
+#define BME280_CHIP_ID 0x60
+#define BME280_RESET_REGISTER 0xE0
+#define BME280_STATUS_REGISTER 0xF3
+#define BME280_CALIB_TP_REGISTER 0x88
+#define BME280_CALIB_H_REGISTER  0xE1
+#define BME280_CTRL_HUM_REGISTER   0xF2
+#define BME280_CTRL_MEAS_REGISTER  0xF4
+#define BME280_CONFIG_REGISTER     0xF5
+// BME280 oversampling options
+#define BME280_OSRS_SKIP  0x00
+#define BME280_OSRS_1     0x01
+#define BME280_OSRS_2     0x02
+#define BME280_OSRS_4     0x03
+#define BME280_OSRS_8     0x04
+#define BME280_OSRS_16    0x05
+// BME280 standby time
+#define BME280_T_SB_0P5  0x00 // 0,5 ms
+// BME280 IIR filter settings
+#define BME280_IIR_OFF  0x00
+#define BME280_IIR_2    0x01
+#define BME280_IIR_4    0x02
+#define BME280_IIR_8    0x03
+#define BME280_IIR_16   0x04
+// BME280 measurement mode
+#define BME280_MODE_SLEEP   0x00
+#define BME280_MODE_FORCED  0x01
+#define BME280_MODE_NORMAL  0x03
+// BME280 raw data first register
+#define BME280_PRESS_MSB_REGISTER 0xF7
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -76,16 +108,40 @@ uint8_t year;
 }
 time;
 
-char buffer[15];
+char buffer[17];
 
-uint8_t chip_id = 0; // BMP180 chip id received
+uint8_t chip_id = 0; // BME280 chip id received
 
-int16_t AC1, AC2, AC3; // calibration variables
-uint16_t AC4, AC5, AC6; // calibration variables
-int16_t B1, B2, MB, MC, MD; // calibration variables
 
+// BMP180 calibration variables
+int16_t AC1, AC2, AC3;
+uint16_t AC4, AC5, AC6;
+int16_t B1, B2, MB, MC, MD;
 
 int32_t B5; // intermediate value for temperature/ atmospheric pressure calibration
+
+// BME280 Temperature calibration
+uint16_t dig_T1;
+int16_t  dig_T2, dig_T3;
+
+// BME280 Pressure calibration
+uint16_t dig_P1;
+int16_t  dig_P2, dig_P3, dig_P4, dig_P5;
+int16_t  dig_P6, dig_P7, dig_P8, dig_P9;
+
+// BME280 Humidity calibration
+uint8_t  dig_H1;
+int16_t  dig_H2;
+uint8_t  dig_H3;
+int16_t  dig_H4, dig_H5;
+int8_t   dig_H6;
+
+// BME280 raw values
+int32_t adc_T;
+int32_t adc_P;
+int32_t adc_H;
+
+int32_t t_fine; // intermediate temperature value
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -116,6 +172,14 @@ float BMP180_get_temperature(void);
 uint32_t BMP180_get_UP(uint8_t oss);
 int32_t BMP180_get_pressure(uint8_t oss);
 float BMP180_get_altitude(int32_t pressure);
+void BME280_reset(void);
+void BME280_get_calibration(void);
+void BME280_config(uint8_t osrs_h, uint8_t osrs_t, uint8_t osrs_p, uint8_t t_sb, uint8_t filter, uint8_t mode);
+void BME280_get_raw(void);
+float BME280_get_temperature(void);
+float BME280_get_pressure(void);
+float BME280_get_humidity(void);
+void BME280_measure(float* temperature, float* pressure, float* humidity);
 
 /* USER CODE END PFP */
 
@@ -162,15 +226,19 @@ int main(void)
 //  HAL_ADC_Start_DMA(&hadc1, (uint32_t*)ADC_VAL, 4);
   lcd_init();
 
-  if (HAL_I2C_Mem_Read(&hi2c1, BMP180_ADDRESS, 0xD0, 1, &chip_id, 1, 1000) != HAL_OK || chip_id != 0x55)
+  if (HAL_I2C_Mem_Read(&hi2c1, BME280_ADDRESS, BME280_ID_REGISTER, 1, &chip_id, 1, 1000) != HAL_OK || chip_id != BME280_CHIP_ID)
   {
 	  Error_Handler();
   } //read chip id
 
-  BMP180_get_calibration();
+  BME280_reset();
+  BME280_get_calibration();
+  BME280_config(BME280_OSRS_1, BME280_OSRS_2, BME280_OSRS_16, BME280_T_SB_0P5, BME280_IIR_16, BME280_MODE_NORMAL);
+  HAL_Delay(120); // delay including max oversampling gap
 
-  char lcd_buffer[17];
-
+  float temperature;
+  float pressure;
+  float humidity;
 
   /* USER CODE END 2 */
 
@@ -178,29 +246,30 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while(1)
   {
-	  float temperature = BMP180_get_temperature();
-	  int32_t pressure = BMP180_get_pressure(2);
-	  float altitude = BMP180_get_altitude(pressure);
-	  HAL_Delay(500);
+	  BME280_measure(&temperature, &pressure, &humidity);
 
-	  lcd_write_byte(0x01, 0);
-	  HAL_Delay(2);
-	  lcd_put_cur(0, 0);
-	  snprintf(lcd_buffer, sizeof(lcd_buffer), "T: %.1f C", temperature);
-	  lcd_send_string(lcd_buffer);
-	  lcd_put_cur(1, 0);
-	  snprintf(lcd_buffer, sizeof(lcd_buffer), "P: %d Pa", (int)pressure);
-	  lcd_send_string(lcd_buffer);
-	  HAL_Delay(2000);
+	  // First screen: temperature and pressure
 
-	  lcd_write_byte(0x01, 0);
-	  HAL_Delay(2);
 	  lcd_put_cur(0, 0);
-	  lcd_send_string("Altitude:");
+	  snprintf(buffer, sizeof(buffer), "T: %6.2f C     ", temperature);
+	  lcd_send_string(buffer);
+
 	  lcd_put_cur(1, 0);
-	  snprintf(lcd_buffer, sizeof(lcd_buffer), "%.1f m", altitude);
-	  lcd_send_string(lcd_buffer);
-	  HAL_Delay(2000);
+	  snprintf(buffer, sizeof(buffer), "P: %9.2f Pa ", pressure);
+	  lcd_send_string(buffer);
+
+	  HAL_Delay(1000);
+
+	  // Second screen: humidity
+
+	  lcd_put_cur(0, 0);
+	  snprintf(buffer, sizeof(buffer), "H: %6.2f %%     ", humidity);
+	  lcd_send_string(buffer);
+
+	  lcd_put_cur(1, 0);
+	  lcd_send_string("                ");
+
+	  HAL_Delay(1000);
 
     /* USER CODE END WHILE */
 
@@ -761,6 +830,214 @@ float BMP180_get_altitude(int32_t pressure)
 	float ratio = pressure / BMP180_SEA_LEVEL_PRESSURE;
 	float altitude = 44330 * (1 - powf(ratio, 0.19029496f));
 	return altitude;
+}
+
+void BME280_reset(void)
+{
+
+	uint8_t reset_command = 0xB6;
+	uint8_t status;
+
+	if (HAL_I2C_Mem_Write(&hi2c1, BME280_ADDRESS, BME280_RESET_REGISTER, 1, &reset_command, 1, 1000) != HAL_OK)
+	{
+	  Error_Handler();
+	}
+
+	for (uint8_t attempt = 0; attempt < 5; attempt++)
+	{
+		HAL_Delay(2);
+		if (HAL_I2C_Mem_Read(&hi2c1, BME280_ADDRESS, BME280_STATUS_REGISTER, 1, &status, 1, 1000) != HAL_OK)
+		{
+		  Error_Handler();
+		}
+		if ((status & 0x01) == 0)
+		{
+			break;
+		}
+	}
+
+	if (status & 0x01)
+	{
+		Error_Handler();
+	}
+}
+
+void BME280_get_calibration(void)
+{
+	uint8_t calib_tp[26];
+	uint8_t calib_h[7];
+
+	// get temperature and pressure calibration values
+	if (HAL_I2C_Mem_Read(&hi2c1, BME280_ADDRESS, BME280_CALIB_TP_REGISTER, 1, calib_tp, 26, 1000) != HAL_OK)
+	{
+	  Error_Handler();
+	}
+	// get humidity_calibration values
+	if (HAL_I2C_Mem_Read(&hi2c1, BME280_ADDRESS, BME280_CALIB_H_REGISTER, 1, calib_h, 7, 1000) != HAL_OK)
+	{
+	  Error_Handler();
+	}
+
+	// Temperature coefficients
+	dig_T1 = (calib_tp[1] << 8) | calib_tp[0];
+	dig_T2 = (calib_tp[3] << 8) | calib_tp[2];
+	dig_T3 = (calib_tp[5] << 8) | calib_tp[4];
+
+	// Pressure coefficients
+	dig_P1 = (calib_tp[7] << 8) | calib_tp[6];
+	dig_P2 = (calib_tp[9] << 8) | calib_tp[8];
+	dig_P3 = (calib_tp[11] << 8) | calib_tp[10];
+	dig_P4 = (calib_tp[13] << 8) | calib_tp[12];
+	dig_P5 = (calib_tp[15] << 8) | calib_tp[14];
+	dig_P6 = (calib_tp[17] << 8) | calib_tp[16];
+	dig_P7 = (calib_tp[19] << 8) | calib_tp[18];
+	dig_P8 = (calib_tp[21] << 8) | calib_tp[20];
+	dig_P9 = (calib_tp[23] << 8) | calib_tp[22];
+
+	// Humidity coefficients
+
+	dig_H1 = calib_tp[25];
+	dig_H2 = (calib_h[1] << 8) | calib_h[0];
+	dig_H3 = calib_h[2];
+	dig_H6 = calib_h[6];
+
+	dig_H4 = (calib_h[3] << 4) | (calib_h[4] & 0x0F);
+	dig_H5 = (calib_h[5] << 4) | (calib_h[4] >> 4);
+
+	// sign 12 bit humidity coefficients extension
+
+    if (dig_H4 & 0x0800)
+    {
+        dig_H4 -= 4096;
+    }
+
+    if (dig_H5 & 0x0800)
+    {
+        dig_H5 -= 4096;
+    }
+
+
+}
+
+void BME280_config(uint8_t osrs_h, uint8_t osrs_t, uint8_t osrs_p, uint8_t t_sb, uint8_t filter, uint8_t mode)
+{
+    if (osrs_t > 5 || osrs_p > 5 || osrs_h > 5 || mode > 3 || t_sb > 7 || filter > 4)
+    {
+        Error_Handler();
+    }
+
+	// humidity register configuration
+	if (HAL_I2C_Mem_Write(&hi2c1, BME280_ADDRESS, BME280_CTRL_HUM_REGISTER, 1, &osrs_h, 1, 1000) != HAL_OK)
+	{
+	  Error_Handler();
+	}
+	// config register configuration
+	uint8_t config = (t_sb << 5)| (filter << 2);
+	if (HAL_I2C_Mem_Write(&hi2c1, BME280_ADDRESS, BME280_CONFIG_REGISTER, 1, &config, 1, 1000) != HAL_OK)
+	{
+	  Error_Handler();
+	}
+	// ctrl_meas register configuration
+	uint8_t ctrl_meas = (osrs_t << 5) | (osrs_p << 2) | mode;
+	if (HAL_I2C_Mem_Write(&hi2c1, BME280_ADDRESS, BME280_CTRL_MEAS_REGISTER, 1, &ctrl_meas, 1, 1000) != HAL_OK)
+	{
+	  Error_Handler();
+	}
+}
+
+void BME280_get_raw(void)
+{
+    uint8_t buffer[8];
+
+    if (HAL_I2C_Mem_Read(&hi2c1, BME280_ADDRESS, BME280_PRESS_MSB_REGISTER, 1, buffer, 8, 1000) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    adc_P = (buffer[0] << 12) | (buffer[1] << 4) | (buffer[2] >> 4);
+    adc_T = (buffer[3] << 12) | (buffer[4] << 4) | (buffer[5] >> 4);
+    adc_H = (buffer[6] << 8) | buffer[7];
+}
+
+float BME280_get_temperature(void)
+{
+    int32_t var1 = ((int64_t)((adc_T >> 3) - (dig_T1 << 1)) * dig_T2) >> 11;
+
+    int32_t delta = (adc_T >> 4) - dig_T1;
+
+    int32_t var2 = ((((int64_t)delta * delta) >> 12) * dig_T3) >> 14;
+
+    t_fine = var1 + var2;
+
+    int32_t T = (t_fine * 5 + 128) >> 8;
+
+    return T / 100.0f;
+}
+
+float BME280_get_pressure(void)
+{
+	int64_t var1, var2, p;
+
+	var1 = t_fine - 128000;
+
+    var2 = var1 * var1 * dig_P6;
+    var2 += var1 * dig_P5 * (1LL << 17);
+    var2 += dig_P4 * (1LL << 35);
+
+    var1 = ((var1 * var1 * dig_P3) >> 8) + var1 * dig_P2 * (1LL << 12);
+    var1 = (((1LL << 47) + var1) * dig_P1) >> 33;
+
+    if (var1 == 0)
+    {
+    	Error_Handler();
+    }
+
+    p = 1048576 - adc_P;
+
+    p = (((p << 31) - var2) * 3125) / var1;
+
+    var1 = (dig_P9 * (p >> 13) * (p >> 13)) >> 25;
+    var2 = (dig_P8 * p) >> 19;
+
+    p = ((p + var1 + var2) >> 8) + dig_P7 * (1LL << 4);
+
+    return p / 256.0f;
+}
+
+float BME280_get_humidity(void)
+{
+	int64_t h, var1, var2;
+
+	h = t_fine - 76800;
+
+	var1 = ((adc_H << 14) - dig_H4 * (1LL << 20) - dig_H5 * h + 16384) >> 15;
+	var2 = ((h * dig_H6) >> 10) * (((h * dig_H3) >> 11) + 32768);
+	var2 = (((var2 >> 10) + 2097152) * dig_H2 + 8192) >> 14;
+
+	h = var1 * var2;
+	var1 = h >> 15;
+	h -= (((var1 * var1) >> 7) * dig_H1) >> 4;
+
+    if (h < 0)
+    {
+        h = 0;
+    }
+    else if (h > 419430400)
+    {
+        h = 419430400;
+    }
+
+    return (h >> 12) / 1024.0f;
+
+}
+
+void BME280_measure(float* temperature, float* pressure, float* humidity)
+{
+	BME280_get_raw();
+
+	*temperature = BME280_get_temperature();
+	*pressure = BME280_get_pressure();
+	*humidity = BME280_get_humidity();
 }
 /* USER CODE END 4 */
 
